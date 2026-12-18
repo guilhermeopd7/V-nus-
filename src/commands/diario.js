@@ -1,26 +1,37 @@
-const { EmbedBuilder, SlashCommandBuilder } = require("discord.js");
+const { SlashCommandBuilder } = require("discord.js");
 const { claimDaily, formatPhotons, CURRENCY_EMOJI, CURRENCY_NAME } = require("../utils/balances");
+const { COLORS, createEmbed } = require("../utils/embeds");
 
-function formatRemaining(ms) {
-  const totalSec = Math.ceil(ms / 1000);
-  const h = Math.floor(totalSec / 3600);
-  const m = Math.floor((totalSec % 3600) / 60);
-  if (h > 0) return `${h}h ${m}m`;
-  return `${Math.max(1, m)}m`;
-}
+function buildDaily(user) {
+  const res = claimDaily(user.id);
+  const avatar = typeof user.displayAvatarURL === "function" ? user.displayAvatarURL({ size: 128 }) : undefined;
 
-function buildDaily(userId) {
-  const res = claimDaily(userId);
   if (!res.ok) {
-    return new EmbedBuilder()
-      .setColor(0xf0b232)
-      .setTitle("⏳ Diário já resgatado")
-      .setDescription(`Volte em **${formatRemaining(res.remainingMs)}** para pegar mais ${CURRENCY_NAME}.\nSaldo atual: **${CURRENCY_EMOJI} ${formatPhotons(res.balance)}**`);
+    const nextUnix = Math.floor((Date.now() + res.remainingMs) / 1000);
+    return createEmbed({
+      color: COLORS.GOLD,
+      title: "⏳ Diário já resgatado",
+      description: `Você já pegou sua recompensa de hoje! Volte <t:${nextUnix}:R>.`,
+      author: { name: user.displayName || user.globalName || user.username, iconURL: avatar },
+      footer: "Vênus · Recompensa Diária (4.000 a 100.000 Fótons)",
+    }).addFields({
+      name: `${CURRENCY_EMOJI} Saldo atual`,
+      value: `**${formatPhotons(res.balance)}**`,
+      inline: true,
+    });
   }
-  return new EmbedBuilder()
-    .setColor(0x23a55a)
-    .setTitle(`${CURRENCY_EMOJI} Recompensa Diária`)
-    .setDescription(`Você resgatou **+${formatPhotons(res.reward)}**!\nSaldo atual: **${CURRENCY_EMOJI} ${formatPhotons(res.balance)}**`);
+
+  return createEmbed({
+    color: res.color || COLORS.SUCCESS,
+    title: `${CURRENCY_EMOJI} Recompensa diária resgatada!`,
+    description: `Você resgatou entre **4.000** e **100.000 ${CURRENCY_NAME}** — quanto maior, mais raro!`,
+    author: { name: user.displayName || user.globalName || user.username, iconURL: avatar },
+    footer: "Volte em 24h para resgatar novamente · Vênus",
+  }).addFields(
+    { name: "🎁 Recebido", value: `**+${formatPhotons(res.reward)}**`, inline: true },
+    { name: "💎 Raridade", value: `**${res.rarity}**`, inline: true },
+    { name: `${CURRENCY_EMOJI} Novo saldo`, value: `**${formatPhotons(res.balance)}**`, inline: true }
+  );
 }
 
 module.exports = {
@@ -28,13 +39,13 @@ module.exports = {
   usage: "v!diario",
   data: new SlashCommandBuilder()
     .setName("diario")
-    .setDescription(`Resgate sua recompensa diária de ${CURRENCY_NAME} (a cada 24h).`),
+    .setDescription(`Resgate entre 4.000 e 100.000 ${CURRENCY_NAME} por dia (quanto maior, mais raro!).`),
 
   async execute(interaction) {
-    return interaction.reply({ embeds: [buildDaily(interaction.user.id)] });
+    return interaction.reply({ embeds: [buildDaily(interaction.user)] });
   },
 
   async executePrefix(message) {
-    return message.reply({ embeds: [buildDaily(message.author.id)] });
+    return message.reply({ embeds: [buildDaily(message.author)] });
   },
 };

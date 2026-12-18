@@ -1,7 +1,8 @@
 require("dotenv").config();
 const fs = require("fs");
 const path = require("path");
-const { Client, Collection, Events, GatewayIntentBits } = require("discord.js");
+const { Client, Collection, Events, GatewayIntentBits, ActivityType } = require("discord.js");
+const { isMaintenance, isOwner, getStatusText } = require("./utils/config");
 
 const token = process.env.DISCORD_TOKEN;
 const PREFIX = process.env.PREFIX || "v!";
@@ -38,6 +39,8 @@ for (const file of commandFiles) {
 }
 
 client.once(Events.ClientReady, (readyClient) => {
+  const customStatus = getStatusText();
+  readyClient.user.setActivity(customStatus || `Mines & Crash | /ajuda`, { type: ActivityType.Playing });
   console.log(
     `Vênus online como ${readyClient.user.tag} | ${client.commands.size} comandos | Prefixo: ${PREFIX}`
   );
@@ -56,6 +59,11 @@ client.on(Events.MessageCreate, async (message) => {
   const cmd = resolvedName ? client.commands.get(resolvedName) : null;
   if (!cmd || typeof cmd.executePrefix !== "function") return;
 
+  if (cmd.ownerOnly && !isOwner(message.author.id)) return;
+  if (isMaintenance(message.guild.id) && !isOwner(message.author.id) && resolvedName !== "dono") {
+    return message.reply("🛠️ A Vênus está em manutenção neste servidor no momento. Tente novamente em breve!").catch(() => {});
+  }
+
   try {
     await cmd.executePrefix(message, parts);
   } catch (err) {
@@ -69,6 +77,12 @@ client.on(Events.InteractionCreate, async (interaction) => {
     if (interaction.isChatInputCommand()) {
       const cmd = client.commands.get(interaction.commandName);
       if (!cmd) return;
+      if (isMaintenance(interaction.guildId) && !isOwner(interaction.user.id) && interaction.commandName !== "dono") {
+        return interaction.reply({
+          content: "🛠️ A Vênus está em manutenção neste servidor no momento. Tente novamente em breve!",
+          ephemeral: true,
+        });
+      }
       await cmd.execute(interaction);
       return;
     }

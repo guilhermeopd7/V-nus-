@@ -2,13 +2,14 @@ const {
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
-  EmbedBuilder,
   SlashCommandBuilder,
 } = require("discord.js");
-const { getBalance, addBalance, formatPhotons, CURRENCY_EMOJI } = require("../utils/balances");
+const { getBalance, addBalance, recordGame, formatPhotons, CURRENCY_EMOJI } = require("../utils/balances");
+const { COLORS, createEmbed } = require("../utils/embeds");
 
+// 4x4 grid (16 tiles) + 1 control row = 5 rows total (Discord's maximum).
 const ROWS = 4;
-const COLS = 5;
+const COLS = 4;
 const TOTAL_TILES = ROWS * COLS;
 const GAME_TTL_MS = 5 * 60 * 1000;
 
@@ -36,47 +37,56 @@ function buildEmbed(game, status = "playing") {
   const mult = calculateMultiplier(game.bombs.size, game.revealed.size);
   const potential = Math.floor(game.bet * mult);
   const balance = getBalance(game.userId);
+  const totalSafe = TOTAL_TILES - game.bombs.size;
 
-  const embed = new EmbedBuilder()
-    .setTitle("💣 Vênus · Mines")
-    .setFooter({ text: `Saldo: ${formatPhotons(balance)}` });
+  const statusMeta = {
+    playing: {
+      color: COLORS.BRAND,
+      title: "💣 Mines · Tabuleiro 4×4",
+      desc: "Escolha uma casa abaixo para procurar diamantes 💎. Retire quando quiser!",
+    },
+    cashed: {
+      color: COLORS.SUCCESS,
+      title: "🎉 Retirada feita!",
+      desc: `<@${game.userId}> garantiu **+${formatPhotons(game.payout)}** com **${mult.toFixed(2)}x**!`,
+    },
+    won: {
+      color: COLORS.GOLD,
+      title: "🏆 Campo limpo!",
+      desc: `<@${game.userId}> encontrou todos os diamantes e levou **+${formatPhotons(game.payout)}** (**${mult.toFixed(2)}x**)!`,
+    },
+    lost: {
+      color: COLORS.DANGER,
+      title: "💥 BOOM! Você acertou uma bomba",
+      desc: `<@${game.userId}> perdeu **${formatPhotons(game.bet)}**. Veja onde estavam os diamantes e bombas abaixo!`,
+    },
+  }[status];
 
-  if (status === "playing") {
-    embed
-      .setColor(0x5865f2)
-      .setDescription(
-        [
-          `Jogador: <@${game.userId}>`,
-          `Bombas: **${game.bombs.size}** · Diamantes: **${game.revealed.size}/${TOTAL_TILES - game.bombs.size}**`,
-          `Aposta: **${formatPhotons(game.bet)}** · Multiplicador: **${mult.toFixed(2)}x**`,
-          `Retirada atual: **${CURRENCY_EMOJI} ${formatPhotons(potential)}**`,
-        ].join("\n")
-      );
-  } else if (status === "cashed") {
-    embed
-      .setColor(0x23a55a)
-      .setDescription(
-        [
-          `🎉 <@${game.userId}> retirou a tempo e ganhou **+${formatPhotons(game.payout)}** (**${mult.toFixed(2)}x**)!`,
-          `Bombas: **${game.bombs.size}** · Acertos: **${game.revealed.size}**`,
-        ].join("\n")
-      );
-  } else if (status === "won") {
-    embed
-      .setColor(0xf0b232)
-      .setDescription(
-        `🏆 **Campo limpo!** <@${game.userId}> achou todos os diamantes e levou **+${formatPhotons(game.payout)}** (**${mult.toFixed(2)}x**)!`
-      );
-  } else if (status === "lost") {
-    embed
-      .setColor(0xda373c)
-      .setDescription(
-        [
-          `💥 **BOOM!** <@${game.userId}> acertou uma bomba e perdeu **${formatPhotons(game.bet)}**.`,
-          `Acertos antes da bomba: **${game.revealed.size}**`,
-        ].join("\n")
-      );
-  }
+  const embed = createEmbed({
+    color: statusMeta.color,
+    title: statusMeta.title,
+    description: statusMeta.desc,
+    author: {
+      name: game.userName || "Jogador",
+      iconURL: game.userAvatar || undefined,
+    },
+    footer: `Saldo atual: ${formatPhotons(balance)} · Vênus Mines`,
+  });
+
+  embed.addFields(
+    { name: "💣 Bombas", value: `\`${game.bombs.size}\``, inline: true },
+    { name: "💎 Diamantes", value: `\`${game.revealed.size}/${totalSafe}\``, inline: true },
+    { name: "✖️ Multiplicador", value: `\`${mult.toFixed(2)}x\``, inline: true },
+    { name: `${CURRENCY_EMOJI} Aposta`, value: `**${formatPhotons(game.bet)}**`, inline: true },
+    {
+      name: status === "lost" ? "📉 Resultado" : status === "playing" ? "💰 Retirada atual" : "🏆 Prêmio",
+      value:
+        status === "lost"
+          ? `**-${formatPhotons(game.bet)}**`
+          : `**${CURRENCY_EMOJI} ${formatPhotons(status === "playing" ? potential : game.payout)}**`,
+      inline: true,
+    }
+  );
 
   return embed;
 }
@@ -99,7 +109,8 @@ function buildComponents(game, finished = false) {
       } else if (finished && isBomb) {
         btn.setEmoji("💣").setStyle(ButtonStyle.Danger).setDisabled(true);
       } else if (finished) {
-        btn.setEmoji("▫️").setStyle(ButtonStyle.Secondary).setDisabled(true);
+        // Show unopened safe tiles as diamonds (muted grey) so the player sees every diamond.
+        btn.setEmoji("💎").setStyle(ButtonStyle.Secondary).setDisabled(true);
       } else {
         btn.setEmoji("❔").setStyle(ButtonStyle.Secondary);
       }
@@ -108,28 +119,41 @@ function buildComponents(game, finished = false) {
     rows.push(row);
   }
 
-  const mult = calculateMultiplier(game.bombs.size, game.revealed.size);
-  const potential = Math.floor(game.bet * mult);
-  rows.push(
-    new ActionRowBuilder().addComponents(
-      new ButtonBuilder()
-        .setCustomId(`mines:${game.id}:cashout`)
-        .setLabel(game.revealed.size > 0 ? `Retirar (${potential.toLocaleString("pt-BR")})` : "Retirar")
-        .setEmoji(CURRENCY_EMOJI)
-        .setStyle(ButtonStyle.Success)
-        .setDisabled(finished || game.revealed.size === 0),
-      new ButtonBuilder()
-        .setCustomId(`mines:${game.id}:giveup`)
-        .setLabel("Encerrar")
-        .setEmoji("🏳️")
-        .setStyle(ButtonStyle.Danger)
-        .setDisabled(finished)
-    )
-  );
+  if (finished) {
+    rows.push(
+      new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+          .setCustomId(`mines:restart:${game.userId}:${game.bombs.size}:${game.bet}`)
+          .setLabel(`Jogar novamente (${game.bombs.size} bombas · ${game.bet.toLocaleString("pt-BR")})`)
+          .setEmoji("🔄")
+          .setStyle(ButtonStyle.Primary)
+      )
+    );
+  } else {
+    const mult = calculateMultiplier(game.bombs.size, game.revealed.size);
+    const potential = Math.floor(game.bet * mult);
+    rows.push(
+      new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+          .setCustomId(`mines:${game.id}:cashout`)
+          .setLabel(game.revealed.size > 0 ? `Retirar (${potential.toLocaleString("pt-BR")})` : "Retirar")
+          .setEmoji(CURRENCY_EMOJI)
+          .setStyle(ButtonStyle.Success)
+          .setDisabled(game.revealed.size === 0),
+        new ButtonBuilder()
+          .setCustomId(`mines:${game.id}:giveup`)
+          .setLabel("Encerrar")
+          .setEmoji("🏳️")
+          .setStyle(ButtonStyle.Danger)
+      )
+    );
+  }
+
   return rows;
 }
 
-function startGame(userId, bombCount, bet) {
+function startGame(user, bombCount, bet) {
+  const userId = user.id;
   const safeBombs = Math.max(1, Math.min(TOTAL_TILES - 1, Math.floor(bombCount)));
   const safeBet = Math.max(10, Math.floor(bet));
   const balance = getBalance(userId);
@@ -141,6 +165,8 @@ function startGame(userId, bombCount, bet) {
   const game = {
     id,
     userId,
+    userName: user.displayName || user.globalName || user.username,
+    userAvatar: typeof user.displayAvatarURL === "function" ? user.displayAvatarURL({ size: 128 }) : null,
     bet: safeBet,
     bombs: generateBombs(safeBombs),
     revealed: new Set(),
@@ -164,9 +190,13 @@ module.exports = {
   usage: "v!mines [bombas] [aposta]",
   data: new SlashCommandBuilder()
     .setName("mines")
-    .setDescription("Jogue Mines (Campo Minado) valendo Fótons fictícios.")
+    .setDescription("Jogue Mines (Campo Minado 4×4) valendo Fótons fictícios.")
     .addIntegerOption((opt) =>
-      opt.setName("bombas").setDescription("Quantidade de bombas (1 a 19)").setMinValue(1).setMaxValue(TOTAL_TILES - 1)
+      opt
+        .setName("bombas")
+        .setDescription(`Quantidade de bombas (1 a ${TOTAL_TILES - 1})`)
+        .setMinValue(1)
+        .setMaxValue(TOTAL_TILES - 1)
     )
     .addIntegerOption((opt) =>
       opt.setName("aposta").setDescription("Quantidade de Fótons").setMinValue(10).setMaxValue(100000)
@@ -174,7 +204,7 @@ module.exports = {
 
   async execute(interaction) {
     const res = startGame(
-      interaction.user.id,
+      interaction.user,
       interaction.options.getInteger("bombas") ?? 3,
       interaction.options.getInteger("aposta") ?? 100
     );
@@ -185,13 +215,24 @@ module.exports = {
   async executePrefix(message, args) {
     const bombs = Number(args[0]) || 3;
     const bet = Number(args[1]) || 100;
-    const res = startGame(message.author.id, bombs, bet);
+    const res = startGame(message.author, bombs, bet);
     if (res.error) return message.reply(res.error);
     return message.reply(res.payload);
   },
 
   async handleButton(interaction) {
-    const [, gameId, action, tileStr] = interaction.customId.split(":");
+    const parts = interaction.customId.split(":");
+    if (parts[1] === "restart") {
+      const [, , ownerId, bombsStr, betStr] = parts;
+      if (interaction.user.id !== ownerId) {
+        return interaction.reply({ content: "Só quem jogou essa partida pode reiniciar!", ephemeral: true });
+      }
+      const res = startGame(interaction.user, Number(bombsStr) || 3, Number(betStr) || 100);
+      if (res.error) return interaction.reply({ content: res.error, ephemeral: true });
+      return interaction.update(res.payload);
+    }
+
+    const [, gameId, action, tileStr] = parts;
     const game = activeGames.get(gameId);
     if (!game) {
       return interaction.reply({ content: "Essa partida já encerrou ou expirou. Use `/mines` ou `v!mines`!", ephemeral: true });
@@ -207,10 +248,13 @@ module.exports = {
         addBalance(game.userId, game.bet);
         return interaction.update({
           embeds: [
-            new EmbedBuilder()
-              .setColor(0x80848e)
-              .setTitle("💣 Vênus · Mines")
-              .setDescription(`🏳️ <@${game.userId}> encerrou antes de abrir casas. Aposta devolvida!`),
+            createEmbed({
+              color: COLORS.MUTED,
+              title: "🏳️ Partida encerrada",
+              description: `<@${game.userId}> saiu antes de abrir casas. Aposta devolvida (**${formatPhotons(game.bet)}**).`,
+              author: { name: game.userName || "Jogador", iconURL: game.userAvatar || undefined },
+              footer: `Saldo atual: ${formatPhotons(getBalance(game.userId))} · Vênus Mines`,
+            }),
           ],
           components: buildComponents(game, true),
         });
@@ -225,6 +269,7 @@ module.exports = {
       const mult = calculateMultiplier(game.bombs.size, game.revealed.size);
       game.payout = Math.floor(game.bet * mult);
       addBalance(game.userId, game.payout);
+      recordGame(game.userId, true, 25);
       activeGames.delete(gameId);
       return interaction.update({ embeds: [buildEmbed(game, "cashed")], components: buildComponents(game, true) });
     }
@@ -237,6 +282,7 @@ module.exports = {
       if (game.bombs.has(idx)) {
         game.hitIndex = idx;
         activeGames.delete(gameId);
+        recordGame(game.userId, false, 10);
         return interaction.update({ embeds: [buildEmbed(game, "lost")], components: buildComponents(game, true) });
       }
       game.revealed.add(idx);
@@ -244,6 +290,7 @@ module.exports = {
         const mult = calculateMultiplier(game.bombs.size, game.revealed.size);
         game.payout = Math.floor(game.bet * mult);
         addBalance(game.userId, game.payout);
+        recordGame(game.userId, true, 40);
         activeGames.delete(gameId);
         return interaction.update({ embeds: [buildEmbed(game, "won")], components: buildComponents(game, true) });
       }
